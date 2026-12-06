@@ -16,7 +16,6 @@ Preregistration: Open Science Framework, https://doi.org/10.17605/OSF.IO/N9E7X
 | `my_functions.R` | Helper functions for the analyses |
 | `data_analysis.Rmd` | Reproduces every result reported in the manuscript |
 | `data_analysis.html` | The knitted analysis, with all code and output |
-| `output/` | Tables, figures and the processed dataset, written when the Rmd is knitted |
 
 ## How to reproduce
 

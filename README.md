@@ -1,4 +1,4 @@
-# The Effects of One-Sided AI-Generated Summaries on Online Health Information Seeking and Processing
+# The Effects of One-Sided AI Search Summaries on Online Health Information Processing
 
 Data and analysis code for:
 

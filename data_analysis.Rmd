@@ -1,0 +1,347 @@
+---
+title: "The Effects of One-Sided AI-Generated Summaries on Online Health Information Seeking and Processing"
+subtitle: "Analysis code reproducing the results reported in the manuscript"
+author: "Xu et al."
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+---
+
+## Setup
+
+Files needed, with this folder layout (the repository root is the working directory):
+
+- `data/df_anonymized.csv`: survey responses exported from Qualtrics, anonymized
+- `data/prolific_demo_anonymized.csv`: Prolific submission status, anonymized
+- `data_processing.R`: builds the analysis variables
+- `my_functions.R`: helper functions for the analyses
+
+Tables and figures are written to `output/`.
+
+```{r setup}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", comment = "")
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(emmeans)
+library(car)
+library(sandwich)
+library(lmtest)
+library(broom)
+library(interactions)
+library(patchwork)
+library(knitr)
+
+# Build the analysis dataset `df` (2,004 approved participants)
+source("data_processing.R")
+source("my_functions.R")
+
+dir.create("output", showWarnings = FALSE)
+
+df$topic <- factor(df$topic, levels = c("RM", "WF", "AS", "GM"))
+```
+
+## Participants and measures (Methods)
+
+```{r sample}
+# Total sample
+nrow(df)
+
+# Pilot (April 27, 2025) vs main data collection (April 28-29, 2025), by survey start date
+table(start_date = df$StartDate)
+
+# Median completion time recorded by Prolific (seconds, and minutes:seconds)
+median_time <- median(df$Time.taken, na.rm = TRUE)
+median_time
+sprintf("%d min %02d s", median_time %/% 60, round(median_time %% 60))
+
+# Participants per condition and per topic
+table(condition = df$condition)
+table(topic = df$topic)
+
+# Internal consistency of the 3 issue-attitude items (Cronbach's alpha)
+round(cronbach_alpha(df[c("att_1", "att_2", "att_3")]), 2)
+
+# Missing values on the covariate issue familiarity
+sum(is.na(df$familiar))
+```
+
+## Figure 2: Means of the main outcomes by condition
+
+```{r figure-2, fig.width = 9.5, fig.height = 4}
+df$condition <- factor(df$condition,
+                       levels = c("benefit_top", "benefit_mid", "control", "harm_mid", "harm_top"))
+
+# Mean and 95% CI for each condition and outcome
+summary_stats <- df %>%
+  pivot_longer(c(attitude, behavior, policy), names_to = "dv", values_to = "value") %>%
+  group_by(dv, condition) %>%
+  summarise(mean_value = mean(value, na.rm = TRUE),
+            sd = sd(value, na.rm = TRUE),
+            n = n(),
+            ci_lower = mean_value - 1.96 * sd / sqrt(n),
+            ci_upper = mean_value + 1.96 * sd / sqrt(n),
+            .groups = "drop")
+
+# Control-group mean for each outcome (dashed reference line)
+summary_stats <- summary_stats %>%
+  left_join(summary_stats %>% filter(condition == "control") %>%
+              select(dv, control_mean = mean_value),
+            by = "dv")
+
+kable(summary_stats, digits = 3)
+
+figure2 <- ggplot(summary_stats, aes(y = condition, x = mean_value)) +
+  geom_point(size = 2) +
+  geom_errorbarh(aes(xmin = ci_lower, xmax = ci_upper), height = 0.2) +
+  geom_vline(aes(xintercept = control_mean), linetype = "dashed", color = "grey50") +
+  facet_wrap(~ dv, nrow = 1, scales = "free_x",
+             labeller = as_labeller(c(attitude = "(A) Issue attitudes",
+                                      behavior = "(B) Behavioral intentions",
+                                      policy   = "(C) Policy support"))) +
+  scale_y_discrete(labels = c(control     = "Control \n(No AI summary)",
+                              benefit_top = "Benefit-framed \nAI summary at top",
+                              benefit_mid = "Benefit-framed \nAI summary at middle",
+                              harm_top    = "Harm-framed \nAI summary at top",
+                              harm_mid    = "Harm-framed \nAI summary at middle")) +
+  labs(x = "Mean and 95% CI of outcome variables", y = "Condition") +
+  theme_minimal(base_size = 14) +
+  theme(strip.background = element_rect(fill = "grey95", color = NA),
+        panel.border = element_rect(color = "black", fill = NA),
+        axis.text.y = element_text(size = 12),
+        panel.grid = element_blank())
+
+figure2
+ggsave("output/Figure2_main_outcomes.png", figure2, width = 9.5, height = 4, dpi = 300)
+```
+
+## H1 and RQ1: Presence (vs absence) of an AI summary
+
+One-way ANCOVA with the 3-level factor (benefit-framed AI summary, harm-framed AI summary, control), adjusting for topic, issue familiarity and general trust in AI. H1 is the joint test of the two planned contrasts; RQ1 compares the two contrasts. Both contrasts are coded as movement toward the summary's stance.
+
+```{r h1}
+df$direction <- factor(df$direction, levels = c("benefit", "harm", "control"))
+
+contrasts_H1 <- list("benefit - control" = c(1, 0, -1),
+                     "control - harm"    = c(0, -1, 1))
+
+h1 <- list()
+for (dv in c("attitude", "behavior", "policy")) {
+  cat("\n\n##########", toupper(dv), "##########\n\n")
+  h1[[dv]] <- ancova_analysis(df, dv = dv, iv = "direction",
+                              covariates = c("familiar", "topic", "ai_trust"),
+                              planned_contrasts = contrasts_H1)
+}
+```
+
+## H2 and RQ1: Placement (top vs middle) of the AI summary
+
+One-way ANCOVA with the 5-level factor, same covariates. H2 is the joint test of the two planned contrasts (benefit top vs middle, harm top vs middle); RQ1 compares the two contrasts.
+
+```{r h2}
+df$condition <- factor(df$condition,
+                       levels = c("benefit_top", "benefit_mid", "harm_top", "harm_mid", "control"))
+
+contrasts_H2 <- list("benefit_top - benefit_mid" = c(1, -1, 0, 0, 0),
+                     "harm_mid - harm_top"       = c(0, 0, -1, 1, 0))
+
+h2 <- list()
+for (dv in c("attitude", "behavior", "policy")) {
+  cat("\n\n##########", toupper(dv), "##########\n\n")
+  h2[[dv]] <- ancova_analysis(df, dv = dv, iv = "condition",
+                              covariates = c("familiar", "topic", "ai_trust"),
+                              planned_contrasts = contrasts_H2)
+}
+```
+
+## Table 1
+
+Harm-framed contrasts are shown as "harm vs control" and "harm top vs middle" (the sign of `control - harm` and `harm_mid - harm_top` is flipped for display), matching Table 1 of the manuscript. *P* values of the planned contrasts are Holm-adjusted; *d* is Cohen's *d*.
+
+```{r table-1}
+outcome_names <- c(attitude = "Issue attitudes", behavior = "Behavioral intentions",
+                   policy = "Policy support")
+
+table1 <- bind_rows(
+  lapply(names(h1), function(dv) table1_rows(h1[[dv]], paste("H1:", outcome_names[dv]),
+                                             flip = "control - harm")),
+  lapply(names(h2), function(dv) table1_rows(h2[[dv]], paste("H2:", outcome_names[dv]),
+                                             flip = "harm_mid - harm_top"))
+)
+table1$Contrast <- dplyr::recode(table1$Contrast,
+                          "benefit - control"         = "Benefit-framed AI summaries vs control",
+                          "control - harm"            = "Harm-framed AI summaries vs control",
+                          "benefit_top - benefit_mid" = "Benefit-framed AI summary at top vs middle",
+                          "harm_mid - harm_top"       = "Harm-framed AI summary at top vs middle")
+
+kable(table1)
+write.csv(table1, "output/Table1.csv", row.names = FALSE)
+```
+
+## RQ2A and RQ2B: Moderation by issue familiarity and trust in AI
+
+For each comparison, an OLS model with the dummy-coded conditions interacting with the moderator (HC3 robust SEs). Presence comparisons use control as the reference group; placement comparisons use the middle-placed summary of the same stance as the reference group. Johnson-Neyman intervals are computed over the moderator range 1 to 6.
+
+```{r moderation-setup}
+# The 4 comparisons (rows of Figures 3 and 4)
+comparisons <- data.frame(
+  label   = c("Benefit AI vs\ncontrol", "Harm AI vs\ncontrol",
+              "Benefit top AI vs\nbenefit mid AI", "Harm top AI vs\nharm mid AI"),
+  pred    = c("direction_benefit", "direction_harm", "benefit_top", "harm_top"),
+  dummies = c("direction_benefit + direction_harm", "direction_benefit + direction_harm",
+              "benefit_top + harm_top + harm_mid + control",
+              "benefit_top + benefit_mid + harm_top + control"),
+  stringsAsFactors = FALSE
+)
+outcomes <- c(attitude = "Issue attitudes", behavior = "Behavioral intentions",
+              policy = "Policy support")
+
+run_moderation <- function(moderator, covariates) {
+  results <- list()
+  for (i in seq_len(nrow(comparisons))) {
+    for (dv in names(outcomes)) {
+      key <- paste(comparisons$pred[i], dv)
+      cat("\n\n##########", gsub("\n", " ", comparisons$label[i]), "|", outcomes[dv], "##########\n")
+      r <- moderation_jn(df, outcome = dv,
+                         dummies = strsplit(comparisons$dummies[i], " \\+ ")[[1]],
+                         pred = comparisons$pred[i], moderator = moderator,
+                         covariates = covariates)
+      print(r$coefs)
+      print(r$jn$bounds)
+      cat("Simple effect significant (p < .05) where:", jn_region(r$jn, moderator), "\n")
+      results[[key]] <- c(r, row = i, dv = dv)
+    }
+  }
+  results
+}
+
+summarise_moderation <- function(results, moderator) {
+  bind_rows(lapply(results, function(r) data.frame(
+    Comparison = gsub("\n", " ", comparisons$label[r$row]),
+    Outcome = outcomes[[r$dv]],
+    B = round(r$interaction$B, 3),
+    SE = round(r$interaction$SE, 3),
+    p = round(r$interaction$p, 3),
+    `Significant region (JN)` = jn_region(r$jn, moderator),
+    check.names = FALSE
+  )))
+}
+
+# Combine the 12 Johnson-Neyman plots into one figure (rows = comparisons, columns = outcomes)
+jn_figure <- function(results, x_label) {
+  plots <- lapply(results, function(r) {
+    p <- r$jn$plot +
+      scale_fill_manual(values = c(Insignificant = "#F8766D", Significant = "#00BFC4"),
+                        breaks = c("Insignificant", "Significant"),
+                        limits = c("Insignificant", "Significant"),
+                        labels = c("NS", "P<.05"), name = "Significance:") +
+      scale_colour_manual(values = c(Insignificant = "#F8766D", Significant = "#00BFC4"),
+                          breaks = c("Insignificant", "Significant"),
+                          limits = c("Insignificant", "Significant"),
+                          labels = c("NS", "P<.05"), name = "Significance:") +
+      labs(title = if (r$row == 1) outcomes[[r$dv]] else NULL,
+           x = NULL,
+           y = if (r$dv == "attitude") comparisons$label[r$row] else NULL) +
+      theme_bw() +
+      theme(panel.grid = element_blank(),
+            plot.title = element_text(hjust = 0.5, face = "bold", size = 11),
+            axis.title.y = element_text(face = "bold", size = 10))
+    p
+  })
+  wrap_plots(plots, ncol = 3) +
+    plot_layout(guides = "collect") +
+    plot_annotation(caption = x_label,
+                    theme = theme(plot.caption = element_text(hjust = 0.5, size = 12, face = "bold")))
+}
+```
+
+### RQ2A: Issue familiarity (Figure 3)
+
+```{r rq2a}
+rq2a <- run_moderation(moderator = "familiar", covariates = c("topic", "ai_trust"))
+```
+
+```{r rq2a-summary, fig.width = 10, fig.height = 11}
+rq2a_table <- summarise_moderation(rq2a, "familiar")
+kable(rq2a_table, row.names = FALSE)
+write.csv(rq2a_table, "output/RQ2A_familiarity_moderation.csv", row.names = FALSE)
+
+figure3 <- jn_figure(rq2a, "Issue familiarity (moderator)")
+figure3
+ggsave("output/Figure3_JN_familiarity.png", figure3, width = 10, height = 11, dpi = 300)
+```
+
+### RQ2B: General trust in AI (Figure 4)
+
+```{r rq2b}
+rq2b <- run_moderation(moderator = "ai_trust", covariates = c("topic", "familiar"))
+```
+
+```{r rq2b-summary, fig.width = 10, fig.height = 11}
+rq2b_table <- summarise_moderation(rq2b, "ai_trust")
+kable(rq2b_table, row.names = FALSE)
+write.csv(rq2b_table, "output/RQ2B_trust_moderation.csv", row.names = FALSE)
+
+figure4 <- jn_figure(rq2b, "General trust in AI (moderator)")
+figure4
+ggsave("output/Figure4_JN_trust.png", figure4, width = 10, height = 11, dpi = 300)
+```
+
+## RQ3: User experience with the AI summary
+
+Restricted to the four AI-summary conditions (control excluded). Usefulness was asked only of participants who reported reading the summary; trust in the summary and intention to disable it were asked of participants who reported noticing it.
+
+### Perceived usefulness of the AI summary
+
+2 (stance: benefit vs harm) x 2 (placement: top vs middle) ANCOVA, adjusting for topic, issue familiarity and general trust in AI.
+
+```{r rq3-useful}
+df_ai <- df %>% filter(condition != "control")
+
+rq3_useful <- factorial_ancova(df_ai, dv = "sum_useful", iv1 = "direction", iv2 = "position",
+                               covariates = c("familiar", "topic", "ai_trust"))
+```
+
+### Trust in the AI summary
+
+```{r rq3-trust}
+rq3_trust <- factorial_ancova(df_ai, dv = "sum_trust", iv1 = "direction", iv2 = "position",
+                              covariates = c("familiar", "topic", "ai_trust"))
+```
+
+### Intention to keep vs disable the AI summary function
+
+Logistic regression; the outcome is coded 1 = would disable, 2 = would keep, so the model predicts the odds of keeping the function. Stance and placement are effect-coded (-0.5 = benefit / middle, +0.5 = harm / top) so exp(B) is an odds ratio.
+
+```{r rq3-logit}
+logit_data <- df_ai %>%
+  mutate(sum_futureuse = factor(sum_futureuse),
+         direction = factor(direction, levels = c("benefit", "harm")),
+         position  = factor(position,  levels = c("mid", "top")))
+contrasts(logit_data$direction) <- c(-0.5, 0.5)
+contrasts(logit_data$position)  <- c(-0.5, 0.5)
+
+logit_model <- glm(sum_futureuse ~ direction * position + topic + familiar + ai_trust,
+                   data = logit_data, family = binomial(link = "logit"))
+
+rq3_logit <- coeftest(logit_model, vcov. = vcovHC(logit_model, type = "HC3")) %>%
+  tidy() %>%
+  mutate(OR = exp(estimate),
+         CI_lower = exp(estimate - 1.96 * std.error),
+         CI_upper = exp(estimate + 1.96 * std.error)) %>%
+  rename(B = estimate, SE = std.error, z = statistic)
+
+kable(rq3_logit, digits = 3)
+write.csv(rq3_logit, "output/RQ3_logistic_regression.csv", row.names = FALSE)
+```
+
+## Session information
+
+```{r session-info}
+sessionInfo()
+```

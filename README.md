@@ -2,7 +2,7 @@
 
 Data and analysis code for:
 
-> Xu Y, Dash S, Kang S, Liao W, Spiro ES. The Effects of One-Sided AI-Generated Summaries on Online Health Information Seeking and Processing: Randomized Controlled Survey Experiment. *JMIR AI*.
+> Xu Y, Dash S, Kang S, Liao W, Spiro ES. The Effects of One-Sided AI-Generated Summaries on Online Health Information Seeking and Processing: Randomized Controlled Survey Experiment. *JMIR AI*. http://doi.org/10.2196/91521
 
 Preregistration: Open Science Framework, https://doi.org/10.17605/OSF.IO/N9E7X
 
